@@ -1,0 +1,16 @@
+{
+	"name": "advent-of-code-javascript",
+	"private": true,
+	"type": "module",
+	"license": "MIT",
+	"aoc": {
+		"year": 2026
+	},
+	"scripts": {
+		"scaffold": "bun scripts/aoc.js scaffold",
+		"download": "bun scripts/aoc.js download",
+		"solve": "bun scripts/aoc.js solve",
+		"watch": "bun --watch scripts/aoc.js solve",
+		"all": "bun scripts/aoc.js all"
+	}
+}

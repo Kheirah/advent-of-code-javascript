@@ -1,0 +1,6 @@
+# Puzzle inputs and examples must not be published: https://adventofcode.com/about
+data/
+
+.DS_Store
+node_modules/
+.env
