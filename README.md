@@ -23,11 +23,11 @@ There is nothing to install.
 bun scaffold 1 --download    # create the files and fetch your input
 ```
 
-Paste the puzzle's example into `data/examples/01.txt`, put the expected answer into `src/01.test.js`, and write your solution in `src/01.js`.
+Paste the puzzle's example into `data/examples/01.txt`, put its answers at the top of `src/01.test.js` (a part without one is skipped), and write your solution in `src/01.js`. If part two shows a different example, paste it into `data/examples/01-2.txt`: part two's test reads that file, and `01.txt` while it is empty.
 
 ```sh
 bun test 01                  # check against the example
-bun watch 1                  # run on your input, again on every save
+bun watch 1                  # example tests, then your input, again on every save
 bun solve 1                  # run once, with timings
 bun solve 1 --submit 1       # send the answer for part 1
 git add -A && git commit -m "day 1" && git push
@@ -35,16 +35,14 @@ git add -A && git commit -m "day 1" && git push
 
 | Command | What it does |
 |---|---|
-| `bun scaffold <day> [--download]` | Creates the solution, test and example files. Existing files are kept. |
+| `bun scaffold <day> [--download]` | Creates the solution, the test and two example files. Existing files are kept. |
 | `bun download <day>` | Fetches your input, once. |
 | `bun solve <day> [--submit 1\|2]` | Runs both parts, then optionally sends one answer. |
-| `bun watch <day>` | Runs both parts again on every save. It never submits. |
+| `bun watch <day>` | Runs the day's example tests, then both parts, again on every save. Tests still running after 10 seconds are stopped. It never submits. |
 | `bun all` | Runs every day that has a solution. |
 | `bun test` | Runs the example tests and the tests for the script. |
 
 `partOne` and `partTwo` receive the whole input as a string, without trailing newlines.
-
-If part two has its own example, save it as `data/examples/01-2.txt` and read it with `readExample(1, 2)`.
 
 ## Your input stays on your machine
 

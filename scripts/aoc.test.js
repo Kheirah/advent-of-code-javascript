@@ -1,9 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
+	closeSync,
+	copyFileSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	openSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
 	writeFileSync,
@@ -15,13 +19,13 @@ import { main, readExample, readInput } from "./aoc.js";
 // Every test runs in a temp folder with a fake fetch: nothing reaches adventofcode.com.
 let root;
 let requests;
-let lines;
+let printed;
 let response;
 
 beforeEach(() => {
 	root = mkdtempSync(join(tmpdir(), "aoc-"));
 	requests = [];
-	lines = [];
+	printed = "";
 	response = () => new Response("1\n2\n3\n");
 	write("session", "session=secret123\n");
 	write("package.json", JSON.stringify({ aoc: { year: 2026 } }));
@@ -31,21 +35,29 @@ beforeEach(() => {
 
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-const run = (...args) =>
+const run = (...args) => runWith({}, ...args);
+const runWith = (options, ...args) =>
 	main(args, {
+		watching: false,
 		root,
 		sessionFile: join(root, "session"),
 		fetch: async (url, options) => {
 			requests.push({ url, ...options });
 			return response();
 		},
-		log: (line) => lines.push(line),
+		log: (line) => {
+			printed += `${line}\n`;
+		},
+		write: (chunk) => {
+			printed += chunk;
+		},
+		...options,
 	});
 
 const git = (...args) => execFileSync("git", ["-C", root, ...args]);
 const read = (path) => readFileSync(join(root, path), "utf8");
 const has = (path) => existsSync(join(root, path));
-const output = () => lines.join("\n");
+const output = () => printed;
 function write(path, content) {
 	mkdirSync(dirname(join(root, path)), { recursive: true });
 	writeFileSync(join(root, path), content);
@@ -60,14 +72,65 @@ export function partTwo(input) { return ${two}; }
 `,
 	);
 
+function copyScripts() {
+	mkdirSync(join(root, "scripts"), { recursive: true });
+	for (const file of readdirSync(import.meta.dir)) {
+		if (!file.endsWith(".test.js")) {
+			copyFileSync(join(import.meta.dir, file), join(root, "scripts", file));
+		}
+	}
+}
+
+describe("the scaffolded example test", () => {
+	beforeEach(async () => {
+		await run("scaffold", "1");
+		copyScripts();
+		write("data/examples/01.txt", "abc\n");
+	});
+
+	const exampleTests = () => {
+		const result = spawnSync(process.execPath, ["test", "./src/01.test.js"], {
+			cwd: root,
+			encoding: "utf8",
+		});
+		return `${result.stdout}${result.stderr}`.replace(/\x1b\[[0-9;]*m/g, "");
+	};
+	const expectAnswers = (one, two) =>
+		write(
+			"src/01.test.js",
+			read("src/01.test.js").replace(
+				"partOne: undefined, partTwo: undefined",
+				`partOne: ${one}, partTwo: ${two}`,
+			),
+		);
+
+	test("is skipped, not passed, until an answer is filled in", () => {
+		expect(exampleTests()).toMatch(/0 pass\s+2 skip\s+0 fail/);
+	});
+
+	test("checks only the parts with an answer, async ones too", () => {
+		solution("01", "Promise.resolve(input.length)");
+		expectAnswers(3, "undefined");
+		expect(exampleTests()).toMatch(/1 pass\s+1 skip\s+0 fail/);
+	});
+
+	test("fails on a wrong answer", () => {
+		solution("01", "input.length");
+		expectAnswers(4, "undefined");
+		expect(exampleTests()).toMatch(/0 pass\s+1 skip\s+1 fail/);
+	});
+});
+
 describe("scaffold", () => {
-	test("creates the solution, its test and an empty example", async () => {
+	test("creates the solution, its test and two empty examples", async () => {
 		expect(await run("scaffold", "1")).toBe(0);
 		expect(read("src/01.js")).toContain("export function partOne(input)");
 		expect(read("src/01.js")).toContain("export function partTwo(input)");
 		expect(read("src/01.test.js")).toContain('from "./01.js"');
-		expect(read("src/01.test.js")).toContain("readExample(1)");
+		expect(read("src/01.test.js")).toContain("await partOne(readExample(1))");
+		expect(read("src/01.test.js")).toContain("await partTwo(readExample(1, 2))");
 		expect(read("data/examples/01.txt")).toBe("");
+		expect(read("data/examples/01-2.txt")).toBe("");
 		expect(has("data/inputs/01.txt")).toBe(false);
 		expect(requests).toHaveLength(0);
 	});
@@ -75,9 +138,11 @@ describe("scaffold", () => {
 	test("never overwrites existing work", async () => {
 		write("src/01.js", "my solution");
 		write("data/examples/01.txt", "my example");
+		write("data/examples/01-2.txt", "my second example");
 		await run("scaffold", "1");
 		expect(read("src/01.js")).toBe("my solution");
 		expect(read("data/examples/01.txt")).toBe("my example");
+		expect(read("data/examples/01-2.txt")).toBe("my second example");
 	});
 
 	test("--download also fetches the input", async () => {
@@ -152,10 +217,23 @@ describe("identity sent to adventofcode.com", () => {
 		expect(requests).toHaveLength(0);
 	});
 
+	test.each(["git@gh-work:octocat/my-aoc.git", "gh-work:octocat/my-aoc.git"])(
+		"explains how to fix an origin like %s",
+		async (remote) => {
+			git("remote", "set-url", "origin", remote);
+			expect(await run("download", "1")).toBe(1);
+			expect(output()).toContain(
+				"git remote set-url origin https://github.com/<you>/<repo>.git",
+			);
+			expect(output()).not.toContain("git remote add");
+			expect(requests).toHaveLength(0);
+		},
+	);
+
 	test("is required: without an origin nothing is sent", async () => {
 		git("remote", "remove", "origin");
 		expect(await run("download", "1")).toBe(1);
-		expect(output()).toContain("git remote");
+		expect(output()).toContain("git remote add origin");
 		expect(requests).toHaveLength(0);
 	});
 });
@@ -186,12 +264,21 @@ describe("reading data", () => {
 		expect(readInput(1, root)).toBe("  1 2  \n 3");
 	});
 
-	test("reads the example, or a separate one for a part", () => {
+	test("reads a part's own example once it has content", () => {
 		write("data/examples/01.txt", "a\n");
 		write("data/examples/01-2.txt", "b\n");
 		expect(readExample(1, undefined, root)).toBe("a");
 		expect(readExample(1, 2, root)).toBe("b");
 	});
+
+	test.each([undefined, "", "\n\n"])(
+		"falls back to the main example while the part's own is %p",
+		(own) => {
+			write("data/examples/01.txt", "a\n");
+			if (own !== undefined) write("data/examples/01-2.txt", own);
+			expect(readExample(1, 2, root)).toBe("a");
+		},
+	);
 });
 
 describe("solve", () => {
@@ -226,6 +313,152 @@ describe("solve", () => {
 	});
 });
 
+describe("watch", () => {
+	const exampleTest = (body) =>
+		write(
+			"src/01.test.js",
+			`import { expect, test } from "bun:test";
+test("example check", () => { ${body} });
+`,
+		);
+	const solveWatching = (options) =>
+		runWith({ watching: true, ...options }, "solve", "1");
+
+	beforeEach(() => {
+		write("data/inputs/01.txt", "x");
+		solution("01", "'real answer'");
+	});
+
+	test("runs the example tests first, then the real input", async () => {
+		exampleTest("expect(1).toBe(2)");
+		expect(await solveWatching()).toBe(0);
+		expect(output()).toMatch(/Expected: 2[\s\S]*1 fail[\s\S]*Part 1: real answer/);
+	});
+
+	test("shows all of a large output", async () => {
+		exampleTest(
+			`for (let i = 0; i < 20000; i++) console.log("debug".repeat(20)); console.log("last line")`,
+		);
+		await solveWatching();
+		expect(output()).toContain("last line");
+		expect(output()).toContain("1 pass");
+	});
+
+	test("shows output while the tests are still running", async () => {
+		exampleTest(`console.log("before the loop"); while (true) {}`);
+		const start = performance.now();
+		let shownAfter = Number.POSITIVE_INFINITY;
+		await solveWatching({
+			testTimeout: 1500,
+			write: (chunk) => {
+				if (String(chunk).includes("before the loop")) {
+					shownAfter = Math.min(shownAfter, performance.now() - start);
+				}
+			},
+		});
+		expect(shownAfter).toBeLessThan(1400);
+	});
+
+	test("plain solve runs no tests", async () => {
+		exampleTest("expect(1).toBe(2)");
+		await run("solve", "1");
+		expect(output()).not.toContain("example check");
+		expect(output()).not.toContain("fail");
+	});
+
+	test("just solves a day without a test file", async () => {
+		expect(await solveWatching()).toBe(0);
+		expect(output()).toContain("Part 1: real answer");
+		expect(output()).not.toContain("bun test");
+	});
+
+	test("stops an example test that never ends", async () => {
+		exampleTest("while (true) {}");
+		expect(await solveWatching({ testTimeout: 500 })).toBe(0);
+		expect(output()).toContain("stopped after 0.5s");
+		expect(output()).toContain("Part 1: real answer");
+	});
+
+	// The real command on a scaffolded day, in a copy of the scripts.
+	async function startWatcher() {
+		await run("scaffold", "1");
+		copyScripts();
+		const out = openSync(join(root, "watch.log"), "a");
+		const watcher = spawn(
+			process.execPath,
+			["--watch", "scripts/aoc.js", "solve", "1"],
+			{ cwd: root, stdio: ["ignore", out, out] },
+		);
+		let seen = 0;
+		return {
+			// Waits for the next complete run and returns only its output.
+			nextRun: async () => {
+				for (let waited = 0; waited < 8000; waited += 50) {
+					const text = read("watch.log").slice(seen);
+					if (/Part 2: .*\n/.test(text)) {
+						seen += text.length;
+						return text;
+					}
+					await Bun.sleep(50);
+				}
+				throw new Error(`no new run:\n${read("watch.log")}`);
+			},
+			stop: () => {
+				watcher.kill();
+				closeSync(out);
+			},
+		};
+	}
+
+	test("re-runs when an expected value or an example changes", async () => {
+		solution("01", "input", "input");
+		write("data/examples/01.txt", "aaa\n");
+		const { nextRun, stop } = await startWatcher();
+		try {
+			expect(await nextRun()).toContain("2 skip");
+			write(
+				"src/01.test.js",
+				read("src/01.test.js").replace(
+					"partOne: undefined, partTwo: undefined",
+					'partOne: "aaa", partTwo: "aaa"',
+				),
+			);
+			expect(await nextRun()).toContain("2 pass");
+			write("data/examples/01-2.txt", "bbb\n");
+			const third = await nextRun();
+			expect(third).toContain('Received: "bbb"');
+			expect(third).toContain("1 pass");
+		} finally {
+			stop();
+		}
+	}, 30_000);
+
+	test("sees a fix saved while an example test is stuck", async () => {
+		// Loops on the empty example, not on the real input.
+		solution("01", "(() => { while (input === '') {} })()");
+		write(
+			"src/01.test.js",
+			`import { test } from "bun:test";
+import { partOne } from "./01.js";
+test("example check", () => { partOne(""); });
+`,
+		);
+		const { nextRun, stop } = await startWatcher();
+		try {
+			await Bun.sleep(1000);
+			// Still inside the example test: nothing ran on the real input.
+			expect(read("watch.log")).not.toContain("Part 1:");
+			solution("01", "'fixed'");
+			// Well before the 10s limit of the stuck run.
+			const text = await nextRun();
+			expect(text).toContain("Part 1: fixed");
+			expect(text).not.toContain("stopped after");
+		} finally {
+			stop();
+		}
+	}, 30_000);
+});
+
 describe("submit", () => {
 	beforeEach(() => {
 		write("data/inputs/01.txt", "x");
@@ -245,6 +478,16 @@ describe("submit", () => {
 		expect(output()).toContain("That's the right answer!");
 	});
 
+	test("declares the form type without a charset, or the answer is ignored", async () => {
+		solution("01", "11");
+		await run("solve", "1", "--submit", "1");
+		// Build the request as fetch would, including headers it adds by itself.
+		const sent = new Request(requests[0].url, requests[0]);
+		expect(sent.headers.get("content-type")).toBe(
+			"application/x-www-form-urlencoded",
+		);
+	});
+
 	test.each(["undefined", "null", "NaN", "Infinity", "''", "({})"])(
 		"refuses to send %s",
 		async (value) => {
@@ -255,15 +498,25 @@ describe("submit", () => {
 		},
 	);
 
+	test.each(["2 ** 60", "1e21", "1.5"])(
+		"refuses to send %s, which is not an exact whole number",
+		async (value) => {
+			solution("01", value);
+			expect(await run("solve", "1", "--submit", "1")).toBe(1);
+			expect(output()).toContain("BigInt");
+			expect(requests).toHaveLength(0);
+		},
+	);
+
+	test("sends a large exact answer calculated with BigInt", async () => {
+		solution("01", "2n ** 60n");
+		expect(await run("solve", "1", "--submit", "1")).toBe(0);
+		expect(String(requests[0].body)).toBe("level=1&answer=1152921504606846976");
+	});
+
 	test("refuses while re-running on save, so edits never send answers", async () => {
 		solution("01", "11");
-		const code = await main(["solve", "1", "--submit", "1"], {
-			root,
-			watching: true,
-			fetch: () => requests.push("sent"),
-			sessionFile: join(root, "session"),
-			log: (line) => lines.push(line),
-		});
+		const code = await runWith({ watching: true }, "solve", "1", "--submit", "1");
 		expect(code).toBe(1);
 		expect(output()).toContain("bun solve 1 --submit 1");
 		expect(requests).toHaveLength(0);

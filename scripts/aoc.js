@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -26,9 +26,15 @@ const readText = (path) =>
 
 export const readInput = (day, root = ROOT) => readText(inputPath(day, root));
 
-// Pass `part` when part 2 has its own example, saved as e.g. 01-2.txt.
-export const readExample = (day, part, root = ROOT) =>
-	readText(join(root, "data", "examples", `${pad(day)}${part ? `-${part}` : ""}.txt`));
+const examplePath = (day, root, part) =>
+	join(root, "data", "examples", `${pad(day)}${part ? `-${part}` : ""}.txt`);
+
+// A part with its own example reads e.g. 01-2.txt. While that file is missing or
+// empty, it reads 01.txt.
+export function readExample(day, part, root = ROOT) {
+	const own = part && examplePath(day, root, part);
+	return (own && existsSync(own) && readText(own)) || readText(examplePath(day, root));
+}
 
 const solutionTemplate = `export function partOne(input) {
 	return undefined;
@@ -43,13 +49,16 @@ const testTemplate = (day) => `import { expect, test } from "bun:test";
 import { readExample } from "../scripts/aoc.js";
 import { partOne, partTwo } from "./${pad(day)}.js";
 
-// Replace undefined with the answers the puzzle gives for its example.
-test("day ${pad(day)} part one", () => {
-	expect(partOne(readExample(${day}))).toBe(undefined);
+// Fill in the answers the puzzle gives for its example. A part without one is skipped.
+const expected = { partOne: undefined, partTwo: undefined };
+
+test.skipIf(expected.partOne === undefined)("day ${pad(day)} part one", async () => {
+	expect(await partOne(readExample(${day}))).toBe(expected.partOne);
 });
 
-test("day ${pad(day)} part two", () => {
-	expect(partTwo(readExample(${day}))).toBe(undefined);
+// Part two reads data/examples/${pad(day)}-2.txt if you paste something there, otherwise ${pad(day)}.txt.
+test.skipIf(expected.partTwo === undefined)("day ${pad(day)} part two", async () => {
+	expect(await partTwo(readExample(${day}, 2))).toBe(expected.partTwo);
 });
 `;
 
@@ -64,7 +73,8 @@ function scaffold(day, context) {
 	const { root } = context;
 	create(solutionPath(day, root), solutionTemplate, context);
 	create(join(root, "src", `${pad(day)}.test.js`), testTemplate(day), context);
-	create(join(root, "data", "examples", `${pad(day)}.txt`), "", context);
+	create(examplePath(day, root), "", context);
+	create(examplePath(day, root, 2), "", context);
 }
 
 // Turns a remote URL into "host/owner/repo". Returns nothing for local paths,
@@ -93,11 +103,17 @@ function userAgent(root) {
 	const git = spawnSync("git", ["-C", root, "remote", "get-url", "origin"], {
 		encoding: "utf8",
 	});
-	const name = git.status === 0 && repositoryName(git.stdout.trim());
-	if (!name) {
+	if (git.status !== 0) {
 		throw new UserError(
 			"Nothing sent: requests must say which repository they come from. Add one with git remote add origin https://github.com/<you>/<repo>.git",
 		);
+	}
+	const name = repositoryName(git.stdout.trim());
+	if (!name) {
+		// The address itself is not printed: it could contain credentials.
+		throw new UserError(`Nothing sent: requests must say which repository they come from, and your origin names no public host (an SSH alias or a local path, for example).
+Point it at the web address: git remote set-url origin https://github.com/<you>/<repo>.git
+To keep pushing as before, then run: git remote set-url --push origin <your old address>`);
 	}
 	return `${name} (scripts/aoc.js)`;
 }
@@ -141,6 +157,45 @@ async function download(day, context) {
 	create(path, input, context);
 }
 
+// What `bun watch` does before running on your input.
+async function runExampleTests(day, { root, log, write, testTimeout }) {
+	const test = join(root, "src", `${pad(day)}.test.js`);
+	if (!existsSync(test)) return;
+
+	// Bun re-runs on changes to files it has loaded, so load these as plain text.
+	// The solution too: a fix saved while a test is stuck must not be missed.
+	const watched = [solutionPath(day, root), test, examplePath(day, root), examplePath(day, root, 2)];
+	for (const path of watched) {
+		if (existsSync(path)) await import(path, { with: { type: "text" } });
+	}
+
+	const run = spawn(
+		process.execPath,
+		["test", "--preload", join(import.meta.dir, "watchdog.js"), `./src/${pad(day)}.test.js`],
+		{
+			cwd: root,
+			stdio: ["ignore", "pipe", "pipe"],
+			env: {
+				...process.env,
+				AOC_TEST_TIMEOUT: String(testTimeout),
+				// The output is piped, so ask for colours when a terminal will show it.
+				...(process.stdout.isTTY && { FORCE_COLOR: "1" }),
+			},
+		},
+	);
+	// Passed on as it arrives: no size limit, and a stuck test still shows its output.
+	run.stdout.on("data", write);
+	run.stderr.on("data", write);
+	const signal = await new Promise((resolve, reject) => {
+		run.on("error", reject);
+		run.on("close", (_code, signal) => resolve(signal));
+	});
+	if (signal === "SIGKILL") {
+		log(`Example tests stopped after ${testTimeout / 1000}s. An endless loop?`);
+	}
+	log("");
+}
+
 async function runDay(day, { root, log }) {
 	if (!existsSync(solutionPath(day, root))) {
 		throw new UserError(`No solution yet. Run: bun scaffold ${day}`);
@@ -179,6 +234,11 @@ async function submit(day, part, answer, context) {
 	if (!isAnswer(answer)) {
 		throw new UserError(`Nothing to submit: part ${part} returned ${String(answer)}.`);
 	}
+	if (typeof answer === "number" && !Number.isSafeInteger(answer)) {
+		throw new UserError(
+			`Not sent: ${answer} is not a whole number JavaScript can hold exactly. Calculate large answers with BigInt.`,
+		);
+	}
 	const value = String(answer);
 	const path = join(context.root, "data", "submissions.json");
 	const submissions = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};
@@ -193,7 +253,13 @@ async function submit(day, part, answer, context) {
 
 	const html = await request(
 		`/day/${day}/answer`,
-		{ method: "POST", body: new URLSearchParams({ level: part, answer: value }) },
+		{
+			method: "POST",
+			// Without this, Bun appends ";charset=UTF-8", and adventofcode.com then
+			// redirects to the puzzle page without reading the answer.
+			headers: { "Content-Type": "application/x-www-form-urlencoded" },
+			body: new URLSearchParams({ level: part, answer: value }),
+		},
 		context,
 	);
 	const main = html.match(/<main>([\s\S]*)<\/main>/)?.[1] ?? html;
@@ -242,7 +308,9 @@ export async function main(argv, options = {}) {
 		sessionFile: join(homedir(), ".adventofcode.session"),
 		fetch: globalThis.fetch,
 		log: console.log,
+		write: (chunk) => process.stdout.write(chunk),
 		watching: process.execArgv.includes("--watch"),
+		testTimeout: 10_000,
 		...options,
 	};
 
@@ -273,6 +341,7 @@ export async function main(argv, options = {}) {
 			if (part && context.watching) {
 				throw new UserError(`Submit without re-run on save: bun solve ${day} --submit ${part}`);
 			}
+			if (context.watching) await runExampleTests(day, context);
 			const { answers } = await runDay(day, context);
 			if (part) await submit(day, part, answers[part - 1], context);
 		} else {
