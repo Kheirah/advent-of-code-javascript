@@ -28,6 +28,7 @@ Paste the puzzle's example into `data/examples/01.txt`, put its answers at the t
 ```sh
 bun test 01                  # check against the example
 bun watch 1                  # example tests, then your input, again on every save
+bun solve 1 --example        # only the example: your logs, no expected answers needed
 bun solve 1                  # run once, with timings
 bun solve 1 --submit 1       # send the answer for part 1
 git add -A && git commit -m "day 1" && git push
@@ -37,8 +38,8 @@ git add -A && git commit -m "day 1" && git push
 |---|---|
 | `bun scaffold <day> [--download]` | Creates the solution, the test and two example files. Existing files are kept. |
 | `bun download <day>` | Fetches your input, once. |
-| `bun solve <day> [--submit 1\|2]` | Runs both parts, then optionally sends one answer. |
-| `bun watch <day>` | Runs the day's example tests, then both parts, again on every save. Tests still running after 10 seconds are stopped. It never submits. |
+| `bun solve <day> [--example \| --submit 1\|2]` | Runs both parts, then optionally sends one answer. With `--example`, runs them on the example instead of your input; that never submits. |
+| `bun watch <day>` | Runs the day's example tests, then both parts, again on every save. Tests still running after 10 seconds are stopped. With `--example`, runs on the example only, without the tests. It never submits. |
 | `bun all` | Runs every day that has a solution. |
 | `bun test` | Runs the example tests and the tests for the script. |
 

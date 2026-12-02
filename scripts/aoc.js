@@ -9,8 +9,8 @@ const ROOT = join(import.meta.dir, "..");
 const USAGE = `Usage:
   bun scaffold <day> [--download]
   bun download <day>
-  bun solve <day> [--submit 1|2]
-  bun watch <day>
+  bun solve <day> [--example | --submit 1|2]
+  bun watch <day> [--example]
   bun all`;
 
 // A mistake the user can fix: printed without a stack trace.
@@ -157,17 +157,20 @@ async function download(day, context) {
 	create(path, input, context);
 }
 
+// Bun re-runs on changes to files it has loaded, so load these as plain text.
+async function watchFiles(paths) {
+	for (const path of paths) {
+		if (existsSync(path)) await import(path, { with: { type: "text" } });
+	}
+}
+
 // What `bun watch` does before running on your input.
 async function runExampleTests(day, { root, log, write, testTimeout }) {
 	const test = join(root, "src", `${pad(day)}.test.js`);
 	if (!existsSync(test)) return;
 
-	// Bun re-runs on changes to files it has loaded, so load these as plain text.
 	// The solution too: a fix saved while a test is stuck must not be missed.
-	const watched = [solutionPath(day, root), test, examplePath(day, root), examplePath(day, root, 2)];
-	for (const path of watched) {
-		if (existsSync(path)) await import(path, { with: { type: "text" } });
-	}
+	await watchFiles([solutionPath(day, root), test, examplePath(day, root), examplePath(day, root, 2)]);
 
 	const run = spawn(
 		process.execPath,
@@ -196,23 +199,31 @@ async function runExampleTests(day, { root, log, write, testTimeout }) {
 	log("");
 }
 
-async function runDay(day, { root, log }) {
+async function runDay(day, { root, log }, { example = false } = {}) {
 	if (!existsSync(solutionPath(day, root))) {
 		throw new UserError(`No solution yet. Run: bun scaffold ${day}`);
 	}
-	if (!existsSync(inputPath(day, root))) {
-		throw new UserError(`No input yet. Run: bun download ${day}`);
+	let inputs;
+	if (example) {
+		const file = `data/examples/${pad(day)}.txt`;
+		if (!existsSync(examplePath(day, root)) || !readExample(day, undefined, root)) {
+			throw new UserError(`No example yet. Paste it into ${file}`);
+		}
+		inputs = [readExample(day, undefined, root), readExample(day, 2, root)];
+	} else {
+		if (!existsSync(inputPath(day, root))) {
+			throw new UserError(`No input yet. Run: bun download ${day}`);
+		}
+		inputs = [readInput(day, root), readInput(day, root)];
 	}
-
-	const input = readInput(day, root);
 	const solution = await import(solutionPath(day, root));
 	const answers = [];
 	let total = 0;
 
-	log(`Day ${pad(day)}`);
+	log(example ? `Day ${pad(day)} (example)` : `Day ${pad(day)}`);
 	for (const [index, solve] of [solution.partOne, solution.partTwo].entries()) {
 		const start = performance.now();
-		const answer = await solve(input);
+		const answer = await solve(inputs[index]);
 		const time = performance.now() - start;
 		total += time;
 		answers.push(answer);
@@ -321,7 +332,7 @@ export async function main(argv, options = {}) {
 		} = parseArgs({
 			args: argv,
 			allowPositionals: true,
-			options: { download: { type: "boolean" }, submit: { type: "string" } },
+			options: { download: { type: "boolean" }, example: { type: "boolean" }, submit: { type: "string" } },
 		});
 
 		if (command === "all") {
@@ -341,8 +352,17 @@ export async function main(argv, options = {}) {
 			if (part && context.watching) {
 				throw new UserError(`Submit without re-run on save: bun solve ${day} --submit ${part}`);
 			}
-			if (context.watching) await runExampleTests(day, context);
-			const { answers } = await runDay(day, context);
+			if (values.example && part) {
+				throw new UserError("--example runs on the example and never submits.");
+			}
+			if (values.example) {
+				if (context.watching) {
+					await watchFiles([solutionPath(day, context.root), examplePath(day, context.root), examplePath(day, context.root, 2)]);
+				}
+			} else if (context.watching) {
+				await runExampleTests(day, context);
+			}
+			const { answers } = await runDay(day, context, { example: values.example });
 			if (part) await submit(day, part, answers[part - 1], context);
 		} else {
 			throw new UserError(USAGE);

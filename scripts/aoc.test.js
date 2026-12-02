@@ -380,13 +380,13 @@ test("example check", () => { ${body} });
 	});
 
 	// The real command on a scaffolded day, in a copy of the scripts.
-	async function startWatcher() {
+	async function startWatcher(...extra) {
 		await run("scaffold", "1");
 		copyScripts();
 		const out = openSync(join(root, "watch.log"), "a");
 		const watcher = spawn(
 			process.execPath,
-			["--watch", "scripts/aoc.js", "solve", "1"],
+			["--watch", "scripts/aoc.js", "solve", "1", ...extra],
 			{ cwd: root, stdio: ["ignore", out, out] },
 		);
 		let seen = 0;
@@ -457,6 +457,79 @@ test("example check", () => { partOne(""); });
 			stop();
 		}
 	}, 30_000);
+
+	test("with --example, re-runs when an example changes", async () => {
+		solution("01", "input", "input");
+		write("data/examples/01.txt", "aaa\n");
+		const { nextRun, stop } = await startWatcher("--example");
+		try {
+			expect(await nextRun()).toContain("Part 1: aaa");
+			write("data/examples/01.txt", "bbb\n");
+			expect(await nextRun()).toContain("Part 1: bbb");
+			write("data/examples/01-2.txt", "ccc\n");
+			const third = await nextRun();
+			expect(third).toContain("Part 1: bbb");
+			expect(third).toContain("Part 2: ccc");
+		} finally {
+			stop();
+		}
+	}, 30_000);
+});
+
+describe("solve --example", () => {
+	beforeEach(() => {
+		write("data/examples/01.txt", "ex\n");
+		solution("01", "input", "input");
+	});
+
+	test("runs both parts on the example, without needing the real input", async () => {
+		expect(has("data/inputs/01.txt")).toBe(false);
+		expect(await run("solve", "1", "--example")).toBe(0);
+		expect(output()).toContain("Day 01 (example)");
+		expect(output()).toMatch(/Part 1: ex \(/);
+		expect(output()).toMatch(/Part 2: ex \(/);
+		expect(requests).toHaveLength(0);
+	});
+
+	test("leaves the real input alone", async () => {
+		write("data/inputs/01.txt", "real");
+		await run("solve", "1", "--example");
+		expect(output()).toMatch(/Part 1: ex \(/);
+		expect(output()).not.toContain("real");
+	});
+
+	test("runs part two on its own example once that has content", async () => {
+		write("data/examples/01-2.txt", "ex2\n");
+		await run("solve", "1", "--example");
+		expect(output()).toMatch(/Part 1: ex \(/);
+		expect(output()).toMatch(/Part 2: ex2 \(/);
+	});
+
+	test("asks for the example when there is none yet", async () => {
+		write("data/examples/01.txt", "\n");
+		expect(await run("solve", "1", "--example")).toBe(1);
+		expect(output()).toContain("data/examples/01.txt");
+		rmSync(join(root, "data/examples/01.txt"));
+		expect(await run("solve", "1", "--example")).toBe(1);
+		expect(output()).toContain("No example yet");
+	});
+
+	test("never submits", async () => {
+		expect(await run("solve", "1", "--example", "--submit", "1")).toBe(1);
+		expect(output()).toContain("never submits");
+		expect(output()).not.toContain("Part 1");
+		expect(requests).toHaveLength(0);
+	});
+
+	test("under watch, skips the example tests", async () => {
+		write(
+			"src/01.test.js",
+			'import { expect, test } from "bun:test";\ntest("example check", () => expect(1).toBe(2));\n',
+		);
+		expect(await runWith({ watching: true }, "solve", "1", "--example")).toBe(0);
+		expect(output()).toMatch(/Part 1: ex \(/);
+		expect(output()).not.toContain("fail");
+	});
 });
 
 describe("submit", () => {
